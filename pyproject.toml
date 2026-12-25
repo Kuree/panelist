@@ -11,7 +11,12 @@ requires-python = ">=3.10"
 dependencies = ["Flask>=3.1,<4", "Pillow>=10.2", "reportlab>=4.2,<5"]
 
 [project.optional-dependencies]
-test = ["pytest>=7", "playwright>=1.50,<2", "pypdf>=5"]
+test = [
+    "pytest>=7",
+    "playwright>=1.50,<2",
+    "pypdf>=5",
+    "Werkzeug>=3.1",
+]
 
 [project.scripts]
 panelist = "panelist.server:main"
