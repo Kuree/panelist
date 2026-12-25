@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Panelist · Comic editor</title>
+    <link rel="icon" href="/static/logo.svg" />
+    <link rel="stylesheet" href="/static/editor.css" />
+    <script type="module" src="/static/editor.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="/static/logo.svg" alt="" />Panelist</div>
+      <i class="divider"></i>
+      <nav id="breadcrumbs" aria-label="Series and issues"></nav>
+      <button id="save" class="muted" data-action="save" aria-live="polite">Opening…</button>
+      <div class="spacer"></div>
+      <div id="actions" class="row"></div>
+    </header>
+    <main>
+      <aside id="library">
+        <div id="tabs" class="row" role="tablist" aria-label="Library"></div>
+        <section id="libraryContent"></section>
+        <div id="libraryFooter"></div>
+      </aside>
+      <section id="work">
+        <div id="viewport">
+          <div id="toolbar" role="toolbar" aria-label="Editor tools"></div>
+          <div id="paper">
+            <svg id="drawing" viewBox="0 0 1000 1340" xmlns="http://www.w3.org/2000/svg"></svg>
+            <svg id="handles" viewBox="0 0 1000 1340" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+          <div id="hint" hidden></div>
+        </div>
+        <div id="pages"></div>
+      </section>
+      <aside id="inspector"></aside>
+    </main>
+    <div id="mobilebar"></div>
+    <div id="shade" hidden></div>
+    <div id="menu" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="dialog"></dialog>
+    <input type="file" accept="image/png,image/jpeg,image/webp" multiple id="files" hidden />
+    <input type="file" multiple webkitdirectory id="directory" hidden />
+  </body>
+</html>
