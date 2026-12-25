@@ -1913,13 +1913,18 @@ async function init() {
   if (!response.ok) throw Error('Cannot open workspace');
   const data = await response.json();
   revision = data.revision;
-  doc = data.document || starter();
+  // Older running servers always shipped the full set of demo files.
+  const examples = data.demoFiles ? demo.filter((a) => data.demoFiles.includes(a.name)) : demo;
+  const hasSample = examples.length === demo.length;
+  doc =
+    data.document ||
+    (hasSample ? starter() : { series: [series('Untitled series')], current: 0, snap: true });
   timeline = new EditHistory(doc.editHistory);
   delete doc.editHistory;
-  let updated = updateSample(doc);
+  let updated = hasSample && updateSample(doc);
   for (const series of doc.series)
     for (const issue of series.issues) if (ensureChapters(issue)) updated = true;
-  assets = new Map([...data.assets, ...demo].map((a) => [a.id, a]));
+  assets = new Map([...data.assets, ...examples].map((a) => [a.id, a]));
   $('#mobilebar').innerHTML =
     btn('tab:Images', 'images', 'Images', '') +
     btn('tab:Layouts', 'layout-template', 'Layouts', '') +

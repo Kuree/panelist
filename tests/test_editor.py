@@ -1,4 +1,5 @@
 import io
+import shutil
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
@@ -11,9 +12,43 @@ from werkzeug.serving import make_server
 from panelist.server import create_app
 
 
+def make_fixtures(folder):
+    """Generate disposable test images, independent of local artwork."""
+    folder.mkdir()
+    sizes = {
+        "skyline": (1024, 476),
+        "akira": (510, 540),
+        "throttle": (510, 540),
+        "overdrive": (1024, 512),
+        "rider": (1199, 1312),
+        "vrooom": (1536, 623),
+        "skrrrt": (1120, 401),
+    }
+    for name in ("downtown", "caller", "interceptor", "pursuit", "leap", "cover"):
+        sizes[name] = (507, 507)
+    for i, (name, (width, height)) in enumerate(sizes.items()):
+        color = (25 + i * 15, 90, 180)
+        if name in ("rider", "vrooom", "skrrrt"):
+            image = Image.new("RGBA", (width, height))
+            image.paste(
+                color + (255,),
+                (width // 5, height // 5, width * 4 // 5, height * 4 // 5),
+            )
+        else:
+            image = Image.new("RGB", (width, height), color)
+            image.paste((220, 120, 20), (width // 3, 0, width // 2, height))
+        image.save(folder / (name + ".png"))
+
+
 @pytest.fixture
-def editor(tmp_path):
-    server = make_server("127.0.0.1", 0, create_app(tmp_path), threaded=True)
+def editor(tmp_path, request):
+    app = create_app(tmp_path)
+    static = tmp_path / "static"
+    shutil.copytree(app.static_folder, static, ignore=shutil.ignore_patterns("demo"))
+    if getattr(request, "param", True):
+        make_fixtures(static / "demo")
+    app.static_folder = str(static)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     errors = []
@@ -39,6 +74,17 @@ def editor(tmp_path):
 
 def button(p, action):
     return p.locator(f'[data-action="{action}"]:visible').first
+
+
+@pytest.mark.parametrize("editor", [False], indirect=True)
+def test_fresh_checkout_without_demo_files(editor):
+    expect(editor.locator("#assetCount")).to_have_text("0")
+    expect(editor.locator(".pageItem:not(.add)")).to_have_count(2)
+    expect(editor.locator("#drawing [data-panel]")).to_have_count(4)
+    button(editor, "divide:x").click()
+    expect(editor.locator("#save")).to_contain_text("Saved")
+    editor.reload(wait_until="networkidle")
+    expect(editor.locator("#drawing [data-panel]")).to_have_count(5)
 
 
 def drag(p, start, end):

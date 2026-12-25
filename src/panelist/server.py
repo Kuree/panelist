@@ -149,6 +149,9 @@ def create_app(directory=None, *, local_address=None):
             document=json.loads(row["document"] or "null"),
             revision=row["revision"],
             assets=[dict(asset) for asset in assets],
+            demoFiles=sorted(
+                p.name for p in (Path(app.static_folder) / "demo").glob("*.png")
+            ),
         )
 
     @app.put("/api/workspace")
