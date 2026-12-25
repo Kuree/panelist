@@ -7,3 +7,11 @@ data/
 dist/
 build/
 .ruff_cache/
+
+# Local demo and test imagery
+/src/panelist/static/demo/
+/test-images/
+/tests/**/*.png
+/tests/**/*.jpg
+/tests/**/*.jpeg
+/tests/**/*.webp
