@@ -42,7 +42,7 @@ def make_fixtures(folder):
 
 @pytest.fixture
 def editor(tmp_path, request):
-    app = create_app(tmp_path)
+    app = create_app(tmp_path, memory=getattr(request, "param", None) == "memory")
     static = tmp_path / "static"
     shutil.copytree(app.static_folder, static, ignore=shutil.ignore_patterns("demo"))
     if getattr(request, "param", True):
@@ -85,6 +85,31 @@ def test_fresh_checkout_without_demo_files(editor):
     expect(editor.locator("#save")).to_contain_text("Saved")
     editor.reload(wait_until="networkidle")
     expect(editor.locator("#drawing [data-panel]")).to_have_count(5)
+
+
+@pytest.mark.parametrize("editor", ["memory"], indirect=True)
+def test_memory_workspace_in_browser(editor, tmp_path):
+    p = editor
+    expect(p.locator("#save b")).to_have_text("RAM")
+    expect(p.locator("#save")).to_contain_text("Saved")
+    assert "RAM only" in p.title()
+    source = tmp_path / "temp.png"
+    Image.new("RGBA", (40, 60), (15, 44, 155, 180)).save(source)
+    p.locator("#files").set_input_files(source)
+    p.locator(".asset").filter(has_text="temp.png").click()
+    expect(p.locator("#save")).to_contain_text("Saved")
+    p.reload(wait_until="networkidle")
+    expect(p.locator(".layer").filter(has_text="temp.png")).to_have_count(1)
+    button(p, "undo").click()
+    expect(p.locator(".layer").filter(has_text="temp.png")).to_have_count(0)
+    button(p, "redo").click()
+    expect(p.locator(".layer").filter(has_text="temp.png")).to_have_count(1)
+    expect(p.locator("#save")).to_contain_text("Saved")
+    for width in (320, 390, 768, 1366):
+        p.set_viewport_size({"width": width, "height": 820})
+        expect(p.locator("#save b")).to_be_in_viewport()
+        assert p.locator("header").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    assert not list(tmp_path.glob("*.sqlite3*"))
 
 
 def drag(p, start, end):

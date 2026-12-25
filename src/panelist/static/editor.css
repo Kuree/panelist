@@ -299,6 +299,22 @@ header > .divider {
   gap: 6px;
   padding: 6px;
 }
+#save.memory {
+  display: inline-flex;
+}
+#save.memory b {
+  color: #884510;
+  background: #fff1d9;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  border-radius: 4px;
+  padding: 3px 5px;
+}
+@media (max-width: 630px) {
+  #save.memory:not(.danger) .icon {
+    display: none;
+  }
+}
 #actions {
   gap: 9px;
 }

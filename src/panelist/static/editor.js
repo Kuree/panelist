@@ -51,9 +51,12 @@ const view = $('#viewport'),
   menu = $('#menu'),
   inspector = $('#inspector');
 const accent = '#7043ff';
+const ramNotice = 'Saved in RAM only. Edits and imported images disappear when the server stops.';
 let doc,
   revision,
   assets,
+  workspaceId = 'disk',
+  memory = false,
   dirty = false,
   saving = false,
   conflict = false,
@@ -108,13 +111,15 @@ const msg = (text, ms = 2700) => {
 };
 
 function status(text, ic = 'cloud-check') {
-  $('#save').innerHTML = icon(ic, 17) + '<span>' + esc(text) + '</span>';
+  $('#save').innerHTML = (memory ? '<b>RAM</b>' : '') + icon(ic, 17) + '<span>' + esc(text) + '</span>';
   $('#save').classList.toggle('danger', ic === 'circle-alert');
   $('#save').title = conflict
-    ? 'Another tab saved first. Click for details.'
+    ? 'The workspace changed. Click for details.'
     : dirty
       ? 'Save now'
-      : 'All changes saved on this server';
+      : memory
+        ? ramNotice
+        : 'All changes saved on this server';
 }
 function touch() {
   dirty = true;
@@ -124,8 +129,7 @@ function touch() {
   saveTimer = setTimeout(save, 360);
 }
 async function save() {
-  if (conflict)
-    return msg('A newer version exists on the server. Export your changes before reloading.', 5800);
+  if (conflict) return msg('The server workspace changed. Export your changes before reloading.', 5800);
   if (!dirty || saving) return;
   saving = true;
   dirty = false;
@@ -136,7 +140,7 @@ async function save() {
     const body = JSON.stringify({ revision, document: { ...committed, editHistory: timeline.serialize() } });
     const res = await fetch('/api/workspace', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Panelist-Workspace': workspaceId },
       body,
       keepalive: body.length < 16000,
     });
@@ -153,7 +157,7 @@ async function save() {
   } catch {
     dirty = true;
     status(conflict ? 'Save conflict' : 'Retry save', 'circle-alert');
-    if (conflict) msg('Another tab saved changes. Export your work before reloading.', 5700);
+    if (conflict) msg('The server workspace changed. Export your work before reloading.', 5700);
     else {
       clearTimeout(saveTimer);
       saveTimer = setTimeout(save, 5000);
@@ -292,7 +296,7 @@ function historyMenu(anchor) {
   });
 }
 function header() {
-  document.title = book().name + ' · ' + issueNow().name + ' — Panelist';
+  document.title = book().name + ' · ' + issueNow().name + ' — Panelist' + (memory ? ' (RAM only)' : '');
   $('#breadcrumbs').innerHTML = [
     ['series', book().name],
     ['issues', issueNow().name],
@@ -1181,7 +1185,13 @@ async function upload(files, i = -1, at = null) {
     body.append('file', file);
     body.append('folder', file.folder || file.webkitRelativePath?.split('/').slice(-2, -1)[0] || 'Uploads');
     try {
-      const response = await fetch('/api/assets', { method: 'POST', body });
+      const response = await fetch('/api/assets', {
+        method: 'POST',
+        headers: { 'X-Panelist-Workspace': workspaceId },
+        body,
+      });
+      if (response.status === 409)
+        return msg('The server changed workspaces. Reload before importing.', 5500);
       if (response.ok) added.push(await response.json());
     } catch {}
   }
@@ -1370,7 +1380,7 @@ async function action(action, a) {
       break;
     case 'save':
       if (dirty) save();
-      else msg('Saved on this server');
+      else msg(memory ? ramNotice : 'Saved on this server');
       break;
     case 'undo':
       jumpHistory(timeline.cursor - 1);
@@ -1913,6 +1923,10 @@ async function init() {
   if (!response.ok) throw Error('Cannot open workspace');
   const data = await response.json();
   revision = data.revision;
+  workspaceId = data.workspaceId ?? 'disk';
+  memory = data.storage === 'memory';
+  $('#save').classList.toggle('memory', memory);
+  if (memory) msg('Temporary workspace. Edits and imports disappear when the server stops.', 5500);
   // Older running servers always shipped the full set of demo files.
   const examples = data.demoFiles ? demo.filter((a) => data.demoFiles.includes(a.name)) : demo;
   const hasSample = examples.length === demo.length;

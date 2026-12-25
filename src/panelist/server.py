@@ -7,8 +7,11 @@ import json
 import os
 import socket
 import sqlite3
+import weakref
 from pathlib import Path
+from threading import RLock
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from flask import Flask, abort, g, jsonify, request, send_file
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -26,14 +29,33 @@ def db():
     if "db" not in g:
         from flask import current_app
 
-        g.db = sqlite3.connect(current_app.config["DATABASE"], timeout=20)
-        g.db.row_factory = sqlite3.Row
+        shared = current_app.extensions.get("panelist_memory")
+        if shared is None:
+            g.db = sqlite3.connect(current_app.config["DATABASE"], timeout=20)
+            g.db.row_factory = sqlite3.Row
+        else:
+            # A :memory: database belongs to one connection. Serialize access
+            # so threaded requests cannot share an unfinished transaction.
+            conn, lock = shared
+            lock.acquire()
+            g.db_lock = lock
+            g.db = conn
     return g.db
 
 
 def close_db(_exc):
-    if (conn := g.pop("db", None)) is not None:
+    conn = g.pop("db", None)
+    if conn is None:
+        return
+    lock = g.pop("db_lock", None)
+    if lock is None:
         conn.close()
+    else:
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+        finally:
+            lock.release()
 
 
 def add_image(raw, name, folder):
@@ -82,17 +104,26 @@ def add_image(raw, name, folder):
     return dict(conn.execute(select, (key,)).fetchone())
 
 
-def create_app(directory=None, *, local_address=None):
+def create_app(directory=None, *, local_address=None, memory=False):
     app = Flask(__name__)
-    data = Path(directory or os.getenv("PANELIST_DATA", Path.cwd() / "data"))
-    data.mkdir(parents=True, exist_ok=True)
-    app.config.update(
-        DATABASE=data / "panelist.sqlite3", MAX_CONTENT_LENGTH=MAX_FILE + 16384
-    )
+    app.config["MAX_CONTENT_LENGTH"] = MAX_FILE + 16384
+    workspace_id = uuid4().hex if memory else "disk"
+    if memory:
+        app.config["DATABASE"] = ":memory:"
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA temp_store=MEMORY")
+        app.extensions["panelist_memory"] = (conn, RLock())
+        weakref.finalize(app, conn.close)
+    else:
+        data = Path(directory or os.getenv("PANELIST_DATA", Path.cwd() / "data"))
+        data.mkdir(parents=True, exist_ok=True)
+        app.config["DATABASE"] = data / "panelist.sqlite3"
     app.teardown_appcontext(close_db)
     with app.app_context():
+        if not memory:
+            db().execute("PRAGMA journal_mode=WAL")
         db().executescript("""
-            PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS workspace (
                 id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, document TEXT);
             INSERT OR IGNORE INTO workspace VALUES (1,0,NULL);
@@ -122,6 +153,16 @@ def create_app(directory=None, *, local_address=None):
             and urlsplit(origin).netloc != request.host
         ):
             abort(403)
+        # Revision numbers can repeat after restarting a temporary workspace.
+        # Don't let a stale editor write to the replacement database.
+        if (
+            request.method in ("POST", "PUT")
+            and request.headers.get("X-Panelist-Workspace", workspace_id)
+            != workspace_id
+        ):
+            return jsonify(
+                error="The server changed workspaces. Reload before editing."
+            ), 409
 
     @app.after_request
     def headers(response):
@@ -131,7 +172,9 @@ def create_app(directory=None, *, local_address=None):
             "img-src 'self' data: blob:; font-src 'self' data:; "
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
         )
-        if request.path == "/api/workspace":
+        if request.path == "/api/workspace" or (
+            memory and request.endpoint != "static"
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -148,6 +191,8 @@ def create_app(directory=None, *, local_address=None):
         return jsonify(
             document=json.loads(row["document"] or "null"),
             revision=row["revision"],
+            storage="memory" if memory else "disk",
+            workspaceId=workspace_id,
             assets=[dict(asset) for asset in assets],
             demoFiles=sorted(
                 p.name for p in (Path(app.static_folder) / "demo").glob("*.png")
@@ -324,6 +369,12 @@ def parse_args(argv=None):
     parser.add_argument(
         "--import-dir", type=Path, help="Copy a server directory into the image library"
     )
+    parser.add_argument(
+        "--memory",
+        "--in-memory",
+        action="store_true",
+        help="Use a temporary SQLite workspace in RAM. All edits and imports are lost on exit.",
+    )
     return parser.parse_args(argv)
 
 
@@ -335,7 +386,13 @@ def main():
         raise SystemExit(f"Cannot resolve {args.host}: {exc}") from exc
     if args.local_only and address == "0.0.0.0":
         raise SystemExit("--local-only needs a specific hostname or interface address")
-    application = create_app(local_address=address if args.local_only else None)
+    if args.memory:
+        print(
+            "Temporary workspace in RAM. Edits and imports disappear when this server stops."
+        )
+    application = create_app(
+        local_address=address if args.local_only else None, memory=args.memory
+    )
     if args.import_dir:
         with application.app_context():
             import_directory(args.import_dir.resolve())

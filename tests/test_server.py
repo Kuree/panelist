@@ -253,3 +253,100 @@ def test_angled_crop_keeps_jpeg_and_rgb_profile(tmp_path):
                 assert out.info.get("icc_profile") == profile
             if fmt == "JPEG":
                 assert out.convert("RGB").getpixel((150, 10))[0] < 5
+
+
+def test_memory_database_lifetime_and_disk_isolation(tmp_path, monkeypatch):
+    from panelist.server import db, parse_args
+
+    assert not parse_args([]).memory
+    assert parse_args(["--memory"]).memory and parse_args(["--in-memory"]).memory
+    data = tmp_path / "disk"
+    monkeypatch.setenv("PANELIST_DATA", str(data))
+    app = create_app(memory=True)
+    with app.app_context():
+        assert db().execute("PRAGMA database_list").fetchone()["file"] == ""
+        assert db().execute("PRAGMA journal_mode").fetchone()[0] == "memory"
+        assert db().execute("PRAGMA temp_store").fetchone()[0] == 2
+    first = app.test_client()
+    second = app.test_client()
+    workspace = first.get("/api/workspace").json
+    assert workspace["storage"] == "memory"
+    header = {"X-Panelist-Workspace": workspace["workspaceId"]}
+    doc = {"series": [{"name": "Unsaved issue"}], "editHistory": {"entries": []}}
+    packet = {"revision": 0, "document": doc}
+    assert first.put("/api/workspace", json=packet, headers=header).status_code == 200
+    assert second.get("/api/workspace").json["document"] == doc
+    assert second.put("/api/workspace", json=packet, headers=header).status_code == 409
+
+    raw = io.BytesIO()
+    Image.new("RGBA", (200, 160), (21, 36, 49, 103)).save(raw, "PNG")
+    blob = raw.getvalue()
+    response = first.post(
+        "/api/assets", headers=header, data={"file": (io.BytesIO(blob), "art.png")}
+    )
+    key = response.json["id"]
+    assert second.get("/api/workspace").json["assets"][0]["id"] == key
+    media = second.get("/media/" + key)
+    assert media.data == blob and media.cache_control.no_store
+    assert (
+        second.post(
+            "/api/crop/" + key, json={"box": [20, 20, 120, 120], "size": [30, 30]}
+        ).status_code
+        == 200
+    )
+
+    restarted = create_app(memory=True).test_client()
+    fresh = restarted.get("/api/workspace").json
+    assert fresh["workspaceId"] != workspace["workspaceId"]
+    assert (
+        fresh["revision"] == 0 and fresh["document"] is None and fresh["assets"] == []
+    )
+    assert restarted.get("/media/" + key).status_code == 404
+    assert (
+        restarted.put("/api/workspace", json=packet, headers=header).status_code == 409
+    )
+    assert not data.exists()
+
+    disk = create_app().test_client()
+    assert disk.get("/api/workspace").json["storage"] == "disk"
+    assert disk.put("/api/workspace", json=packet, headers=header).status_code == 409
+    assert (
+        disk.post(
+            "/api/assets", headers=header, data={"file": (io.BytesIO(blob), "art.png")}
+        ).status_code
+        == 409
+    )
+    packet["document"] = {"series": [{"name": "Persistent"}]}
+    assert disk.put("/api/workspace", json=packet).status_code == 200
+    another = create_app(data, memory=True).test_client()
+    assert another.get("/api/workspace").json["document"] is None
+    assert (
+        create_app().test_client().get("/api/workspace").json["document"]
+        == packet["document"]
+    )
+
+
+def test_threaded_memory_saves_and_import(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    app = create_app(tmp_path / "unused", memory=True)
+    Image.new("RGB", (12, 12), "blue").save(tmp_path / "page.png")
+    with app.app_context():
+        import_directory(tmp_path)
+    wait = Barrier(6)
+
+    def compete(i):
+        with app.test_client() as client:
+            wait.wait(timeout=5)
+            return client.put(
+                "/api/workspace",
+                json={"revision": 0, "document": {"series": [{"name": str(i)}]}},
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(compete, range(6)))
+    assert sorted(outcomes) == [200, 409, 409, 409, 409, 409]
+    current = app.test_client().get("/api/workspace").json
+    assert current["revision"] == 1 and current["assets"][0]["name"] == "page.png"
+    assert list(tmp_path.iterdir()) == [tmp_path / "page.png"]
